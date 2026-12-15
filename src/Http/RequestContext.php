@@ -18,6 +18,12 @@ final class RequestContext
      * @param  string|null  $tlsFingerprint  Injection-only classification signal; never auto-derived at the origin.
      * @param  CdnRequestSignals|null  $cdnSignals  Injection-only Capture-v2 CDN plumbing (TLS/transport signals,
      *                                              verified-bot category, …); not derivable at a PHP origin.
+     * @param  string|null  $rawPath  Path of the request exactly as the application serves it: no query string,
+     *                                no decoding, no dot-segment removal. fromServer() sets it from REQUEST_URI.
+     *                                When set, the robots.txt / license.xml exemption in handleRequest() also
+     *                                requires it to be exactly one of those paths, so it can only narrow the
+     *                                exemption. Set it when `url` may not match what is served (for example a
+     *                                URL assembled from the Host header, or one your framework normalised).
      */
     public function __construct(
         public string $url,
@@ -34,6 +40,7 @@ final class RequestContext
         public ?int $requestAsn = null,
         public ?string $tlsFingerprint = null,
         public ?CdnRequestSignals $cdnSignals = null,
+        public ?string $rawPath = null,
     ) {}
 
     /**
@@ -90,6 +97,11 @@ final class RequestContext
         $uri = $server['REQUEST_URI'] ?? '/';
         $url = "{$scheme}://{$host}{$uri}";
 
+        // The request target as PHP received it, cut at the query string only.
+        // `$url` above embeds the client's Host header, so its path alone is
+        // not proof of what is being served.
+        $rawPath = explode('?', (string) $uri, 2)[0];
+
         $authorization = self::resolveAuthorizationHeader($server, $requestHeaders);
 
         $userAgent = $server['HTTP_USER_AGENT'] ?? null;
@@ -130,6 +142,7 @@ final class RequestContext
             method: $method,
             clientIp: $clientIp,
             requestId: $requestId,
+            rawPath: $rawPath,
         );
     }
 }

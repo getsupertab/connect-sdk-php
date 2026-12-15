@@ -159,6 +159,10 @@ Handles an incoming request end-to-end: extracts the license token from the `Aut
 
 **Returns:** `HandlerResult` — `AllowResult` (action: ALLOW), `BlockResult` (action: BLOCK, with `status`, `body`, and `headers`), or `RespondResult` (action: RESPOND, same shape as `BlockResult`) for the [self-report status endpoint](#self-report-status-endpoint). Emit `status`/`body`/`headers` for any non-ALLOW result.
 
+`GET` and `HEAD` requests for `/robots.txt` and `/license.xml` that carry no license token are always allowed, in every enforcement mode, so crawlers can read both files before they hold a license. You do not need to skip `handleRequest()` for them. The SDK adds no RSL headers to these responses, bot detection is not run, and when analytics is enabled the decision is recorded with `final_action: "allow"`. A request that does carry a token is handled exactly as on any other path. Only the exact path at the site root matches: case-sensitive, no trailing slash, nothing decoded or normalised (`/robots%2Etxt` and `/static/../robots.txt` do not match), query string ignored.
+
+The path is read from `RequestContext::$url`, and the method from `RequestContext::$method`, which must be exactly `GET` or `HEAD` (a context without a method is not exempt). `RequestContext::fromGlobals()` and `fromServer()` also set `rawPath` from `REQUEST_URI`, and when `rawPath` is set it must match exactly as well, because the URL includes the client's `Host` header. If you build the context yourself and your `url` could differ from the path your application serves (a URL your framework normalised, or one assembled from request headers), pass that path as `rawPath`.
+
 When integrating with a framework, pass a `RequestContext` instead of relying on `$_SERVER`:
 
 ```php
@@ -181,7 +185,7 @@ $ctx = new RequestContext(
     acceptLanguage: $request->header('Accept-Language'), // used by bot detection
     secChUa: $request->header('Sec-CH-UA'),        // used by bot detection
     headers: $headers,                             // forwarded into event properties (h_* prefix)
-    method: $request->method(),                    // analytics
+    method: $request->method(),                    // analytics, and the robots.txt / license.xml exemption
     clientIp: $request->ip(),                      // analytics — your framework's trusted client IP
     // Optionally inject edge signals if your stack provides them (never auto-derived):
     // requestCountry: $request->header('CF-IPCountry'),
@@ -191,6 +195,8 @@ $ctx = new RequestContext(
     //     tlsVersion: $request->header('CF-Visitor-TLS'),
     //     cdnVerifiedBotCategory: $request->header('CF-Verified-Bot-Category'),
     // ),
+    // Optional: the raw path your application serves, if `url` could differ from it.
+    // rawPath: $request->getPathInfo(),
 );
 
 $result = $connect->handleRequest($ctx);
