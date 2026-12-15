@@ -442,6 +442,28 @@ final class SupertabConnectPublicFilesTest extends TestCase
         }
     }
 
+    public function test_a_context_serialized_before_raw_path_existed_is_handled_as_without_one(): void
+    {
+        foreach (['/robots.txt', '/article'] as $path) {
+            // Serialized before RequestContext had rawPath: the property is absent from the payload.
+            $serialized = serialize($this->context($path));
+            $withoutRawPath = preg_replace(
+                ['/s:7:"rawPath";N;/', '/^O:(\d+):"([^"]+)":(\d+):/'],
+                ['', 'O:$1:"$2":' . (count(get_object_vars($this->context($path))) - 1) . ':'],
+                $serialized,
+            );
+            $this->assertNotSame($serialized, $withoutRawPath);
+            $this->assertStringNotContainsString('rawPath', $withoutRawPath);
+
+            SupertabConnect::resetInstance();
+            $expected = $this->sdk()->handleRequest($this->context($path));
+            SupertabConnect::resetInstance();
+            $actual = $this->sdk()->handleRequest(unserialize($withoutRawPath));
+
+            $this->assertEquals($expected, $actual, $path);
+        }
+    }
+
     // --- Helpers ---
 
     private function sdk(EnforcementMode $mode = EnforcementMode::ENFORCE): SupertabConnect

@@ -185,7 +185,9 @@ $ctx = new RequestContext(
     acceptLanguage: $request->header('Accept-Language'), // used by bot detection
     secChUa: $request->header('Sec-CH-UA'),        // used by bot detection
     headers: $headers,                             // forwarded into event properties (h_* prefix)
-    method: $request->method(),                    // analytics, and the robots.txt / license.xml exemption
+    // Pass the method as received, as fromServer() does. $request->method() uppercases it,
+    // which would let a lowercase `get /robots.txt` through the exemption.
+    method: $request->server('REQUEST_METHOD'),    // analytics, and the robots.txt / license.xml exemption
     clientIp: $request->ip(),                      // analytics — your framework's trusted client IP
     // Optionally inject edge signals if your stack provides them (never auto-derived):
     // requestCountry: $request->header('CF-IPCountry'),

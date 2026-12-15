@@ -9,6 +9,12 @@ use Supertab\Connect\Analytics\CdnRequestSignals;
 final class RequestContext
 {
     /**
+     * Declared with a default rather than promoted, so a context serialized
+     * before this property existed still reads as null once unserialized.
+     */
+    public ?string $rawPath = null;
+
+    /**
      * @param  array<string, string>  $headers  Header keys are normalized when converted to event properties
      * @param  string|null  $method  HTTP request method (analytics).
      * @param  string|null  $clientIp  Connecting client IP (analytics). Defaults to REMOTE_ADDR via fromGlobals().
@@ -40,8 +46,10 @@ final class RequestContext
         public ?int $requestAsn = null,
         public ?string $tlsFingerprint = null,
         public ?CdnRequestSignals $cdnSignals = null,
-        public ?string $rawPath = null,
-    ) {}
+        ?string $rawPath = null,
+    ) {
+        $this->rawPath = $rawPath;
+    }
 
     /**
      * Resolve the Authorization header from $_SERVER, falling back to the
