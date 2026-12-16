@@ -84,6 +84,8 @@ function surface_enforce(array $in): array
         acceptLanguage: $headers['accept-language'] ?? null,
         secChUa: $headers['sec-ch-ua'] ?? null,
         headers: $headers,
+        // The corpus omits the method on plain reads.
+        method: $req['method'] ?? 'GET',
     );
 
     $res = $connect->handleRequest($ctx);

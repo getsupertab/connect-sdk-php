@@ -70,7 +70,7 @@ $response = curl_exec($ch);
 
 ## Enforcement Modes
 
-The `EnforcementMode` enum controls how `handleRequest()` responds to detected bots when a token is absent or invalid. Non-bot requests without a token are always allowed regardless of mode. Requests with an invalid token are always blocked (except in DISABLED mode).
+The `EnforcementMode` enum controls how `handleRequest()` responds to detected bots when a token is absent or invalid. Non-bot requests without a token are always allowed regardless of mode. Requests with an invalid token are always blocked (except in DISABLED mode, and for `GET`/`HEAD` reads of `/robots.txt` and `/license.xml`, which are always allowed).
 
 | Mode | Behavior |
 |------|----------|
@@ -151,13 +151,17 @@ Creates a singleton instance. Returns the existing instance if one already exist
 
 ### `handleRequest(?RequestContext $context): HandlerResult`
 
-Handles an incoming request end-to-end: extracts the license token from the `Authorization` header, verifies it, runs bot detection, records a billing event, emits one relay analytics event (when analytics is enabled), and applies the enforcement mode. When a token is present, it is verified (unless DISABLED mode). When no token is present, bot detection determines whether enforcement kicks in — non-bot requests are always allowed. Returns a result object — the caller is responsible for sending HTTP headers and status codes.
+Handles an incoming request end-to-end: extracts the license token from the `Authorization` header, verifies it, runs bot detection, records a billing event, emits one relay analytics event (when analytics is enabled), and applies the enforcement mode. When a token is present, it is verified (unless DISABLED mode, or the request is a `GET` or `HEAD` of `/robots.txt` or `/license.xml`, see below). When no token is present, bot detection determines whether enforcement kicks in — non-bot requests are always allowed. Returns a result object — the caller is responsible for sending HTTP headers and status codes.
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
 | `context` | `?RequestContext` | No | `null` | Request info. Defaults to `RequestContext::fromGlobals()` which reads from `$_SERVER`. |
 
 **Returns:** `HandlerResult` — `AllowResult` (action: ALLOW), `BlockResult` (action: BLOCK, with `status`, `body`, and `headers`), or `RespondResult` (action: RESPOND, same shape as `BlockResult`) for the [self-report status endpoint](#self-report-status-endpoint). Emit `status`/`body`/`headers` for any non-ALLOW result.
+
+`GET` and `HEAD` requests for `/robots.txt` and `/license.xml` are always allowed, with or without a license token, in every enforcement mode, so crawlers can read both files whatever they send. You do not need to skip `handleRequest()` for them. The SDK adds no RSL headers to these responses and does not run bot detection. A token sent with such a request is not verified and not billed. When analytics is enabled the decision is recorded with `final_action: "allow"`, and a request that carries a token with `token_outcome: "not_validated"`. Only the exact path at the site root matches: case-sensitive, no trailing slash, nothing decoded or normalised (`/robots%2Etxt` and `/static/../robots.txt` do not match), query string ignored, and a URL containing a literal `#` never matches.
+
+The path is read from `RequestContext::$url`, and the method from `RequestContext::$method`, which must be exactly `GET` or `HEAD` (a context without a method is not exempt). `RequestContext::fromGlobals()` and `fromServer()` also set `rawPath` from `REQUEST_URI`, and when `rawPath` is set it must equal the URL's path exactly, because the URL includes the client's `Host` header. If you build the context yourself and your `url` could differ from the path your application serves (a URL your framework normalised, or one assembled from request headers), pass that path as `rawPath`.
 
 When integrating with a framework, pass a `RequestContext` instead of relying on `$_SERVER`:
 
@@ -181,7 +185,9 @@ $ctx = new RequestContext(
     acceptLanguage: $request->header('Accept-Language'), // used by bot detection
     secChUa: $request->header('Sec-CH-UA'),        // used by bot detection
     headers: $headers,                             // forwarded into event properties (h_* prefix)
-    method: $request->method(),                    // analytics
+    // Pass the method as received, as fromServer() does. $request->method() uppercases it,
+    // which would let a lowercase `get /robots.txt` through the exemption.
+    method: $request->server('REQUEST_METHOD'),    // analytics, and the robots.txt / license.xml exemption
     clientIp: $request->ip(),                      // analytics — your framework's trusted client IP
     // Optionally inject edge signals if your stack provides them (never auto-derived):
     // requestCountry: $request->header('CF-IPCountry'),
@@ -191,6 +197,8 @@ $ctx = new RequestContext(
     //     tlsVersion: $request->header('CF-Visitor-TLS'),
     //     cdnVerifiedBotCategory: $request->header('CF-Verified-Bot-Category'),
     // ),
+    // Optional: the raw path your application serves, if `url` could differ from it.
+    // rawPath: $request->getPathInfo(),
 );
 
 $result = $connect->handleRequest($ctx);

@@ -5,6 +5,34 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- `handleRequest()` now allows `GET` and `HEAD` requests for `/robots.txt`
+  and `/license.xml`, with or without a license token, in every enforcement
+  mode, so a site no longer has to skip `handleRequest()` for those two files.
+  The result is a plain allow with no RSL headers and bot detection is not
+  run. A token sent with such a request is not verified and not billed.
+  When analytics is enabled, the request is recorded with
+  `final_action: "allow"` (and
+  `token_outcome: "not_validated"` when a token was sent). Only the exact,
+  case-sensitive path at the site root matches. Matches the TypeScript SDK.
+  (STC-1190)
+
+### Added
+
+- `RequestContext::$rawPath` (optional, last constructor argument): the path
+  of the request as the application serves it. `fromGlobals()` and
+  `fromServer()` set it from `REQUEST_URI`. When set, the exemption above
+  also requires it to equal the URL's path, so a crafted `Host` header cannot
+  make another path look like `/robots.txt`.
+
+### Internal
+
+- The conformance runner passes a scenario's `request.method` to the SDK
+  (default `GET`).
+
 ## [2.2.0] - 2026-11-04
 
 ### Added

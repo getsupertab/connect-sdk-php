@@ -39,6 +39,13 @@ final class SupertabConnect
 
     private const STATUS_PATH = '/.well-known/supertab/status';
 
+    /**
+     * Files a crawler has to read before it can know whether it needs a token
+     * at all, so reads of them are never gated. Matched against the exact,
+     * case-sensitive path at the site root.
+     */
+    private const PUBLIC_FILE_PATHS = ['/robots.txt', '/license.xml'];
+
     private static string $baseUrl = 'https://api-connect.supertab.co';
 
     /**
@@ -425,6 +432,18 @@ final class SupertabConnect
             }
         };
 
+        // robots.txt and license.xml are public, in every enforcement mode and
+        // whatever Authorization header is sent: a crawler fetches them to
+        // learn the site's terms, and a blocked robots.txt reads as "no rules"
+        // rather than "keep out". A license token sent with them is not
+        // verified or billed, and is recorded as not validated, as in disabled
+        // mode.
+        if ($this->isPublicFileRead($context)) {
+            $emit($hasToken ? TokenOutcome::NOT_VALIDATED : TokenOutcome::ABSENT, FinalAction::ALLOW);
+
+            return ResponseBuilder::buildAllowResult($url);
+        }
+
         // Token present → always validate, regardless of mode or bot detection
         if ($token !== null) {
             if ($this->enforcement === EnforcementMode::DISABLED) {
@@ -472,7 +491,8 @@ final class SupertabConnect
             return ResponseBuilder::buildAllowResult($url);
         }
 
-        // No token — run bot detection
+        // No token from here on.
+        // Run bot detection
         $isBot = $this->botDetector?->isBot($context) ?? false;
 
         if (! $isBot) {
@@ -500,6 +520,36 @@ final class SupertabConnect
 
                 return ResponseBuilder::buildAllowResult($url);
         }
+    }
+
+    /**
+     * Whether the request is a read (GET or HEAD) of one of the public files.
+     *
+     * The path is compared as written: case-sensitive, at the site root, no
+     * trailing slash, no percent-decoding and no dot-segment removal. Only the
+     * query string is ignored. A URL with a fragment never matches, since a
+     * request target cannot carry one. When the context knows the raw path the
+     * application serves ({@see RequestContext::$rawPath}), it must equal the
+     * URL's path exactly: the URL is typically assembled from the Host header,
+     * which the client controls.
+     */
+    private function isPublicFileRead(RequestContext $context): bool
+    {
+        // An unset method (unset() or a context hydrated without it) is not a read.
+        $method = $context->method ?? null;
+        if ($method !== 'GET' && $method !== 'HEAD') {
+            return false;
+        }
+
+        $url = $context->url;
+        if (str_contains($url, '#')) {
+            return false;
+        }
+
+        $path = parse_url($url, PHP_URL_PATH);
+
+        return in_array($path, self::PUBLIC_FILE_PATHS, true)
+            && ($context->rawPath === null || $context->rawPath === $path);
     }
 
     /**

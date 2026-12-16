@@ -156,4 +156,24 @@ final class RequestContextTest extends TestCase
         $this->assertSame('"https://crawler.exa.ai"', $ctx->headers['signature-agent']);
         $this->assertSame('License abc', $ctx->authorizationHeader);
     }
+
+    public function test_from_server_sets_the_raw_path_from_request_uri(): void
+    {
+        $rawPath = fn (array $server): ?string => RequestContext::fromServer($server)->rawPath;
+
+        $this->assertSame('/robots.txt', $rawPath(['REQUEST_URI' => '/robots.txt']));
+        // Only the query string is cut: nothing is decoded or normalised.
+        $this->assertSame('/robots.txt', $rawPath(['REQUEST_URI' => '/robots.txt?v=1&next=/a?b']));
+        $this->assertSame('/a/../robots%2Etxt', $rawPath(['REQUEST_URI' => '/a/../robots%2Etxt?v=1']));
+        $this->assertSame('/robots.txt#top', $rawPath(['REQUEST_URI' => '/robots.txt#top']));
+        $this->assertSame('https://example.com/robots.txt', $rawPath(['REQUEST_URI' => 'https://example.com/robots.txt']));
+        $this->assertSame('/', $rawPath([]));
+        // The Host header never reaches it.
+        $this->assertSame('/article', $rawPath(['HTTP_HOST' => 'example.com/robots.txt?', 'REQUEST_URI' => '/article']));
+    }
+
+    public function test_raw_path_defaults_to_null_for_a_hand_built_context(): void
+    {
+        $this->assertNull((new RequestContext(url: 'https://example.com/robots.txt'))->rawPath);
+    }
 }
