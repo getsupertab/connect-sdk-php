@@ -14,7 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   mode, so a site no longer has to skip `handleRequest()` for those two files.
   The result is a plain allow with no RSL headers and bot detection is not
   run. A token sent with such a request is not verified and not billed.
-  Analytics records the request with `final_action: "allow"` (and
+  When analytics is enabled, the request is recorded with
+  `final_action: "allow"` (and
   `token_outcome: "not_validated"` when a token was sent). Only the exact,
   case-sensitive path at the site root matches. Matches the TypeScript SDK.
   (STC-1190)
@@ -24,8 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `RequestContext::$rawPath` (optional, last constructor argument): the path
   of the request as the application serves it. `fromGlobals()` and
   `fromServer()` set it from `REQUEST_URI`. When set, the exemption above
-  also requires it to match, so a crafted `Host` header cannot make another
-  path look like `/robots.txt`.
+  also requires it to equal the URL's path, so a crafted `Host` header cannot
+  make another path look like `/robots.txt`.
 
 ### Internal
 

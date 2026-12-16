@@ -330,7 +330,16 @@ final class SupertabConnectPublicFilesTest extends TestCase
      */
     public static function tokenOnNonExemptRequestProvider(): iterable
     {
-        $variants = ['POST /robots.txt', 'lowercase get /license.xml', 'no method, /robots.txt', '/robots.txt/', 'raw path /article'];
+        $variants = [
+            'POST /robots.txt',
+            'lowercase get /license.xml',
+            'no method, /robots.txt',
+            'method unset, /robots.txt',
+            '/robots.txt/',
+            'raw path /article',
+            'raw path /license.xml on /robots.txt',
+            'raw path /robots.txt on /license.xml',
+        ];
         foreach ($variants as $variant) {
             foreach (EnforcementMode::cases() as $mode) {
                 foreach (['valid', 'expired'] as $kind) {
@@ -351,12 +360,21 @@ final class SupertabConnectPublicFilesTest extends TestCase
             'POST /robots.txt' => [$this->context('/robots.txt', 'POST'), $this->context('/article', 'POST')],
             'lowercase get /license.xml' => [$this->context('/license.xml', 'get'), $this->context('/article', 'get')],
             'no method, /robots.txt' => [$this->context('/robots.txt', null), $this->context('/article', null)],
+            'method unset, /robots.txt' => [$this->contextWithoutMethod('/robots.txt'), $this->context('/article', null)],
             '/robots.txt/' => [$this->context('/robots.txt/'), $this->context('/article')],
             'raw path /article' => [$this->context('/robots.txt'), $this->context('/article')],
+            'raw path /license.xml on /robots.txt' => [$this->context('/robots.txt'), $this->context('/article')],
+            'raw path /robots.txt on /license.xml' => [$this->context('/license.xml'), $this->context('/article')],
         };
         if ($variant === 'raw path /article') {
             $context->rawPath = '/article';
             $baseline->rawPath = '/article';
+        }
+        if ($variant === 'raw path /license.xml on /robots.txt') {
+            $context->rawPath = '/license.xml';
+        }
+        if ($variant === 'raw path /robots.txt on /license.xml') {
+            $context->rawPath = '/robots.txt';
         }
         $token = $this->tokenOfKind($kind);
 
@@ -517,6 +535,66 @@ final class SupertabConnectPublicFilesTest extends TestCase
         $this->assertInstanceOf(BlockResult::class, $this->sdk()->handleRequest($context));
     }
 
+    /**
+     * @return iterable<string, array{string, string, EnforcementMode}>
+     */
+    public static function mismatchedRawPathProvider(): iterable
+    {
+        foreach ([['/robots.txt', '/license.xml'], ['/license.xml', '/robots.txt']] as [$urlPath, $rawPath]) {
+            foreach (EnforcementMode::cases() as $mode) {
+                yield "url {$urlPath}, raw path {$rawPath} in {$mode->value} mode" => [$urlPath, $rawPath, $mode];
+            }
+        }
+    }
+
+    #[DataProvider('mismatchedRawPathProvider')]
+    public function test_a_raw_path_naming_the_other_public_file_is_not_exempt(
+        string $urlPath,
+        string $rawPath,
+        EnforcementMode $mode,
+    ): void {
+        // Both paths are public, but they must name the same file.
+        $context = $this->context($urlPath);
+        $context->rawPath = $rawPath;
+
+        [$expected, $expectedEvent, $expectedDetectorCalls] = $this->handleWithoutToken($mode, $this->context('/article'));
+        [$actual, $actualEvent, $actualDetectorCalls] = $this->handleWithoutToken($mode, $context);
+
+        $this->assertEquals($expected, $actual);
+        $this->assertSame($expectedEvent, $actualEvent);
+        $this->assertSame($expectedDetectorCalls, $actualDetectorCalls);
+        $this->assertSame(1, $actualDetectorCalls);
+    }
+
+    /**
+     * @return iterable<string, array{string, EnforcementMode}>
+     */
+    public static function unsetMethodProvider(): iterable
+    {
+        foreach (['/article', '/robots.txt', '/license.xml'] as $path) {
+            foreach (EnforcementMode::cases() as $mode) {
+                yield "{$path} in {$mode->value} mode" => [$path, $mode];
+            }
+        }
+    }
+
+    #[DataProvider('unsetMethodProvider')]
+    public function test_a_context_without_a_method_property_is_handled_as_one_without_a_method(
+        string $path,
+        EnforcementMode $mode,
+    ): void {
+        // A context whose method was unset (or that was hydrated without one)
+        // does not throw, and is not exempt: it is handled as a null method on
+        // any other path, as origin/main handles it.
+        [$expected, $expectedEvent, $expectedDetectorCalls] = $this->handleWithoutToken($mode, $this->context('/article', null));
+        [$actual, $actualEvent, $actualDetectorCalls] = $this->handleWithoutToken($mode, $this->contextWithoutMethod($path));
+
+        $this->assertEquals($expected, $actual);
+        $this->assertSame($expectedEvent, $actualEvent);
+        $this->assertSame($expectedDetectorCalls, $actualDetectorCalls);
+        $this->assertSame(1, $actualDetectorCalls);
+    }
+
     public function test_the_raw_path_is_compared_as_given(): void
     {
         // No query stripping, decoding or normalising: the caller passes the bare path.
@@ -605,6 +683,35 @@ final class SupertabConnectPublicFilesTest extends TestCase
             method: $method,
             requestId: 'req-1',
         );
+    }
+
+    private function contextWithoutMethod(string $pathAndQuery): RequestContext
+    {
+        $context = $this->context($pathAndQuery);
+        unset($context->method);
+
+        return $context;
+    }
+
+    /**
+     * Run one request without a token through a fresh SDK instance and return
+     * the result, the analytics event without its per-request fields, and the
+     * number of bot-detector calls.
+     *
+     * @return array{HandlerResult, array<string, mixed>, int}
+     */
+    private function handleWithoutToken(EnforcementMode $mode, RequestContext $context): array
+    {
+        SupertabConnect::resetInstance();
+        $result = $this->sdk($mode)->handleRequest($context);
+
+        $this->assertCount(1, $this->events);
+        $event = $this->events[0]->toArray();
+        $this->assertSame(parse_url($context->url, PHP_URL_PATH), $event['path']);
+        unset($event['path'], $event['timestamp']);
+        $this->assertSame([], $this->billingEvents);
+
+        return [$result, $event, $this->botDetectorCalls];
     }
 
     /**

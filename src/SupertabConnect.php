@@ -529,24 +529,27 @@ final class SupertabConnect
      * trailing slash, no percent-decoding and no dot-segment removal. Only the
      * query string is ignored. A URL with a fragment never matches, since a
      * request target cannot carry one. When the context knows the raw path the
-     * application serves ({@see RequestContext::$rawPath}), that must match
-     * exactly as well: the URL is typically assembled from the Host header,
+     * application serves ({@see RequestContext::$rawPath}), it must equal the
+     * URL's path exactly: the URL is typically assembled from the Host header,
      * which the client controls.
      */
     private function isPublicFileRead(RequestContext $context): bool
     {
-        if ($context->method !== 'GET' && $context->method !== 'HEAD') {
-            return false;
-        }
-
-        if ($context->rawPath !== null && ! in_array($context->rawPath, self::PUBLIC_FILE_PATHS, true)) {
+        // An unset method (unset() or a context hydrated without it) is not a read.
+        $method = $context->method ?? null;
+        if ($method !== 'GET' && $method !== 'HEAD') {
             return false;
         }
 
         $url = $context->url;
+        if (str_contains($url, '#')) {
+            return false;
+        }
 
-        return ! str_contains($url, '#')
-            && in_array(parse_url($url, PHP_URL_PATH), self::PUBLIC_FILE_PATHS, true);
+        $path = parse_url($url, PHP_URL_PATH);
+
+        return in_array($path, self::PUBLIC_FILE_PATHS, true)
+            && ($context->rawPath === null || $context->rawPath === $path);
     }
 
     /**
