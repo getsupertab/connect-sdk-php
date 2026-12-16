@@ -19,8 +19,8 @@ use Supertab\Connect\Result\HandlerResult;
 use Supertab\Connect\SupertabConnect;
 
 /**
- * robots.txt and license.xml are readable without a license token in every
- * enforcement mode (STC-1190). Mirrors connect-sdk-typescript
+ * robots.txt and license.xml are readable with or without a license token in
+ * every enforcement mode; a token sent with them is not verified (STC-1190). Mirrors connect-sdk-typescript
  * tests/public-files.test.ts.
  */
 final class SupertabConnectPublicFilesTest extends TestCase
@@ -30,6 +30,8 @@ final class SupertabConnectPublicFilesTest extends TestCase
     private const ORIGIN = 'https://example.com';
 
     private const PUBLIC_PATHS = ['/robots.txt', '/license.xml'];
+
+    private const TOKEN_KINDS = ['valid', 'expired', 'for another path', 'malformed', 'empty'];
 
     private \OpenSSLAsymmetricKey $privateKey;
 
@@ -45,6 +47,9 @@ final class SupertabConnectPublicFilesTest extends TestCase
     private array $billingEvents = [];
 
     private int $botDetectorCalls = 0;
+
+    /** JWKS GETs: the SDK fetches the keys to verify a token, and for nothing else here. */
+    private int $jwksFetches = 0;
 
     protected function setUp(): void
     {
@@ -235,102 +240,184 @@ final class SupertabConnectPublicFilesTest extends TestCase
         $this->assertSame(1, $this->botDetectorCalls);
     }
 
-    // --- Token present: identical to any other path ---
+    // --- Token present: the two files stay public, and the token is not verified ---
 
     /**
-     * @return iterable<string, array{string, EnforcementMode}>
+     * @return iterable<string, array{string, string, EnforcementMode, string}>
      */
-    public static function pathAndModeProvider(): iterable
+    public static function tokenOnPublicFileProvider(): iterable
     {
         foreach (self::PUBLIC_PATHS as $path) {
-            foreach (EnforcementMode::cases() as $mode) {
-                yield "{$path} in {$mode->value} mode" => [$path, $mode];
+            foreach (['GET', 'HEAD'] as $method) {
+                foreach (EnforcementMode::cases() as $mode) {
+                    foreach (self::TOKEN_KINDS as $kind) {
+                        yield "{$kind} token, {$method} {$path} in {$mode->value} mode" => [$path, $method, $mode, $kind];
+                    }
+                }
             }
         }
     }
 
-    #[DataProvider('pathAndModeProvider')]
-    public function test_an_invalid_token_is_handled_as_on_any_other_path(string $path, EnforcementMode $mode): void
-    {
-        $token = $this->token(['exp' => time() - 3600]);
+    #[DataProvider('tokenOnPublicFileProvider')]
+    public function test_a_license_token_does_not_change_the_outcome(
+        string $path,
+        string $method,
+        EnforcementMode $mode,
+        string $kind,
+    ): void {
+        $stc = $this->sdk($mode);
+        $context = $this->context($path, $method);
+        $context->authorizationHeader = 'License ' . $this->tokenOfKind($kind);
 
-        [$expected, $expectedEvent, $expectedBilling] = $this->handle($mode, '/article', $token);
-        [$actual, $actualEvent, $actualBilling] = $this->handle($mode, $path, $token);
-
-        $this->assertEquals($expected, $actual);
-        $this->assertSame($expectedEvent, $actualEvent);
-        $this->assertSame($expectedBilling, $actualBilling);
-
-        if ($mode === EnforcementMode::DISABLED) {
-            // DISABLED never verifies: allowed, reported as not validated.
-            $this->assertInstanceOf(AllowResult::class, $actual);
-            $this->assertSame('not_validated', $actualEvent['token_outcome']);
-            $this->assertNull($actualBilling);
-
-            return;
-        }
-
-        $this->assertInstanceOf(BlockResult::class, $actual);
-        $this->assertSame(401, $actual->status);
-        $this->assertTrue($actualEvent['has_token']);
-        $this->assertSame('expired', $actualEvent['token_outcome']);
-        $this->assertSame('block', $actualEvent['final_action']);
-        $this->assertSame($mode->value, $actualEvent['enforcement_mode']);
-        $this->assertSame('invalid', $actualBilling['verification_status']);
-    }
-
-    #[DataProvider('pathAndModeProvider')]
-    public function test_a_valid_token_is_handled_as_on_any_other_path(string $path, EnforcementMode $mode): void
-    {
-        $token = $this->token(['exp' => time() + 3600]);
-
-        [$expected, $expectedEvent, $expectedBilling] = $this->handle($mode, '/article', $token);
-        [$actual, $actualEvent, $actualBilling] = $this->handle($mode, $path, $token);
-
-        $this->assertEquals($expected, $actual);
-        $this->assertSame($expectedEvent, $actualEvent);
-        $this->assertSame($expectedBilling, $actualBilling);
-
-        $this->assertInstanceOf(AllowResult::class, $actual);
-        $this->assertSame([], $actual->headers);
-        $this->assertTrue($actualEvent['has_token']);
-        $this->assertSame('allow', $actualEvent['final_action']);
-
-        if ($mode === EnforcementMode::DISABLED) {
-            $this->assertSame('not_validated', $actualEvent['token_outcome']);
-            $this->assertNull($actualBilling);
-
-            return;
-        }
-
-        // Verified, and the usage is billed, exactly as on /article.
-        $this->assertSame('valid', $actualEvent['token_outcome']);
-        $this->assertSame('valid', $actualBilling['verification_status']);
-    }
-
-    #[DataProvider('publicPathProvider')]
-    public function test_an_empty_license_token_still_counts_as_a_token(string $path): void
-    {
-        // "License " with nothing after it takes the token-present path, as on any other path.
-        [$result, $event] = $this->handle(EnforcementMode::ENFORCE, $path, '');
-
-        $this->assertInstanceOf(BlockResult::class, $result);
-        $this->assertSame(401, $result->status);
-        $this->assertTrue($event['has_token']);
-    }
-
-    #[DataProvider('publicPathProvider')]
-    public function test_a_non_license_authorization_header_is_not_a_token(string $path): void
-    {
-        // The SDK only treats "License <token>" as a token; a Bearer header is
-        // "no token" everywhere, so the request is still exempt here.
-        $context = $this->context($path);
-        $context->authorizationHeader = 'Bearer something';
-
-        $result = $this->sdk()->handleRequest($context);
+        $result = $stc->handleRequest($context);
 
         $this->assertInstanceOf(AllowResult::class, $result);
         $this->assertSame([], $result->headers);
+        $this->assertSame(0, $this->botDetectorCalls, 'the bot detector must not be called');
+        $this->assertSame(0, $this->jwksFetches, 'the token must not be verified');
+        $this->assertSame([], $this->billingEvents, 'the token must not be billed');
+
+        // Recorded as a token-carrying request whose token was not looked at,
+        // the same values disabled mode records.
+        $this->assertCount(1, $this->events);
+        $payload = $this->events[0]->toArray();
+        $this->assertSame($path, $payload['path']);
+        $this->assertTrue($payload['has_token']);
+        $this->assertSame('not_validated', $payload['token_outcome']);
+        $this->assertSame('allow', $payload['final_action']);
+        $this->assertSame($mode->value, $payload['enforcement_mode']);
+    }
+
+    /**
+     * @return iterable<string, array{string, EnforcementMode, string}>
+     */
+    public static function nonLicenseAuthorizationProvider(): iterable
+    {
+        // The SDK only treats "License <token>" as a token; anything else is "no token".
+        foreach (self::PUBLIC_PATHS as $path) {
+            foreach (EnforcementMode::cases() as $mode) {
+                foreach (['Bearer something', 'Basic dXNlcjpwYXNz', 'license lowercase-scheme', 'License'] as $header) {
+                    yield "'{$header}', {$path} in {$mode->value} mode" => [$path, $mode, $header];
+                }
+            }
+        }
+    }
+
+    #[DataProvider('nonLicenseAuthorizationProvider')]
+    public function test_another_authorization_scheme_is_recorded_as_no_token(string $path, EnforcementMode $mode, string $header): void
+    {
+        $context = $this->context($path);
+        $context->authorizationHeader = $header;
+
+        $result = $this->sdk($mode)->handleRequest($context);
+
+        $this->assertInstanceOf(AllowResult::class, $result);
+        $this->assertSame([], $result->headers);
+        $this->assertSame(0, $this->botDetectorCalls);
+        $this->assertSame(0, $this->jwksFetches);
+        $this->assertSame([], $this->billingEvents);
+
+        $payload = $this->events[0]->toArray();
+        $this->assertFalse($payload['has_token']);
+        $this->assertSame('absent', $payload['token_outcome']);
+        $this->assertSame('allow', $payload['final_action']);
+    }
+
+    // --- Token present on a request that is not a public-file read: unchanged ---
+
+    /**
+     * @return iterable<string, array{string, EnforcementMode, string}>
+     */
+    public static function tokenOnNonExemptRequestProvider(): iterable
+    {
+        $variants = ['POST /robots.txt', 'lowercase get /license.xml', 'no method, /robots.txt', '/robots.txt/', 'raw path /article'];
+        foreach ($variants as $variant) {
+            foreach (EnforcementMode::cases() as $mode) {
+                foreach (['valid', 'expired'] as $kind) {
+                    yield "{$kind} token, {$variant} in {$mode->value} mode" => [$variant, $mode, $kind];
+                }
+            }
+        }
+    }
+
+    #[DataProvider('tokenOnNonExemptRequestProvider')]
+    public function test_a_token_on_a_request_that_only_resembles_a_public_file_is_handled_as_on_any_other_path(
+        string $variant,
+        EnforcementMode $mode,
+        string $kind,
+    ): void {
+        // Each variant against the same request for /article.
+        [$context, $baseline] = match ($variant) {
+            'POST /robots.txt' => [$this->context('/robots.txt', 'POST'), $this->context('/article', 'POST')],
+            'lowercase get /license.xml' => [$this->context('/license.xml', 'get'), $this->context('/article', 'get')],
+            'no method, /robots.txt' => [$this->context('/robots.txt', null), $this->context('/article', null)],
+            '/robots.txt/' => [$this->context('/robots.txt/'), $this->context('/article')],
+            'raw path /article' => [$this->context('/robots.txt'), $this->context('/article')],
+        };
+        if ($variant === 'raw path /article') {
+            $context->rawPath = '/article';
+            $baseline->rawPath = '/article';
+        }
+        $token = $this->tokenOfKind($kind);
+
+        [$expected, $expectedEvent, $expectedBilling] = $this->handle($mode, $baseline, $token);
+        [$actual, $actualEvent, $actualBilling] = $this->handle($mode, $context, $token);
+
+        $this->assertEquals($expected, $actual);
+        $this->assertSame($expectedEvent, $actualEvent);
+        $this->assertSame($expectedBilling, $actualBilling);
+        $this->assertTokenHandledAsBefore($mode, $kind, $actual, $actualEvent, $actualBilling);
+    }
+
+    /**
+     * @return iterable<string, array{EnforcementMode, string}>
+     */
+    public static function modeAndTokenKindProvider(): iterable
+    {
+        foreach (EnforcementMode::cases() as $mode) {
+            foreach (['valid', 'expired'] as $kind) {
+                yield "{$kind} token in {$mode->value} mode" => [$mode, $kind];
+            }
+        }
+    }
+
+    #[DataProvider('modeAndTokenKindProvider')]
+    public function test_a_token_on_another_path_is_handled_as_before(EnforcementMode $mode, string $kind): void
+    {
+        [$result, $event, $billing] = $this->handle($mode, $this->context('/article'), $this->tokenOfKind($kind));
+
+        $this->assertTokenHandledAsBefore($mode, $kind, $result, $event, $billing);
+    }
+
+    #[DataProvider('modeAndTokenKindProvider')]
+    public function test_a_token_with_a_crafted_host_header_is_handled_as_before(EnforcementMode $mode, string $kind): void
+    {
+        $server = [
+            'HTTPS' => 'on',
+            'HTTP_HOST' => 'example.com/robots.txt?',
+            'REQUEST_URI' => '/article',
+            'REQUEST_METHOD' => 'GET',
+            'HTTP_USER_AGENT' => 'SupertabBot/1.0',
+            'HTTP_AUTHORIZATION' => 'License ' . $this->tokenOfKind($kind),
+        ];
+
+        [$result, $event, $billing] = $this->handle($mode, RequestContext::fromServer($server));
+
+        $this->assertTokenHandledAsBefore($mode, $kind, $result, $event, $billing);
+    }
+
+    #[DataProvider('publicPathProvider')]
+    public function test_a_token_for_another_path_would_be_refused(string $path): void
+    {
+        // Control for the token kinds above: on a request that is not exempt,
+        // a token issued for /article is refused, so the exemption is what lets
+        // it through on the public files.
+        [$result, $event] = $this->handle(EnforcementMode::ENFORCE, $this->context($path, 'POST'), $this->tokenOfKind('for another path'));
+
+        $this->assertInstanceOf(BlockResult::class, $result);
+        $this->assertSame('block', $event['final_action']);
+        $this->assertTrue($event['has_token']);
+        $this->assertNotSame('not_validated', $event['token_outcome']);
     }
 
     // --- Raw path: the decision is made on the path the application really serves ---
@@ -471,6 +558,7 @@ final class SupertabConnectPublicFilesTest extends TestCase
         $this->events = [];
         $this->billingEvents = [];
         $this->botDetectorCalls = 0;
+        $this->jwksFetches = 0;
 
         // Counts every request as a bot, so the outcome never rests on the detector's heuristics.
         $botDetector = $this->createStub(BotDetectorInterface::class);
@@ -486,10 +574,14 @@ final class SupertabConnectPublicFilesTest extends TestCase
         });
 
         $httpClient = $this->createStub(HttpClientInterface::class);
-        $httpClient->method('get')->willReturn([
-            'statusCode' => 200,
-            'body' => (string) json_encode($this->jwks),
-        ]);
+        $httpClient->method('get')->willReturnCallback(function (): array {
+            $this->jwksFetches++;
+
+            return [
+                'statusCode' => 200,
+                'body' => (string) json_encode($this->jwks),
+            ];
+        });
         $httpClient->method('post')->willReturnCallback(function (string $url, string $body): array {
             $this->billingEvents[] = json_decode($body, true);
 
@@ -530,37 +622,96 @@ final class SupertabConnectPublicFilesTest extends TestCase
     }
 
     /**
-     * Run one request carrying a token through a fresh SDK instance and return
-     * what can be compared across paths: the result, the analytics event
-     * without its per-request fields, and the billing event's properties
-     * without the page URL (null when no billing event was recorded).
+     * Run one request through a fresh SDK instance and return what can be
+     * compared across paths: the result, the analytics event without its
+     * per-request fields, and the billing event's properties without the page
+     * URL (null when no billing event was recorded). With $token, it is sent
+     * as "License <token>".
      *
      * @return array{HandlerResult, array<string, mixed>, array<string, mixed>|null}
      */
-    private function handle(EnforcementMode $mode, string $path, string $token): array
+    private function handle(EnforcementMode $mode, RequestContext $context, ?string $token = null): array
     {
         SupertabConnect::resetInstance();
         $stc = $this->sdk($mode);
 
-        $context = $this->context($path);
-        $context->authorizationHeader = "License {$token}";
+        if ($token !== null) {
+            $context->authorizationHeader = "License {$token}";
+        }
         $result = $stc->handleRequest($context);
 
         $this->assertSame(0, $this->botDetectorCalls, 'a token skips bot detection on every path');
         $this->assertCount(1, $this->events);
         $event = $this->events[0]->toArray();
-        $this->assertSame($path, $event['path']);
+        $this->assertSame(parse_url($context->url, PHP_URL_PATH), $event['path']);
         unset($event['path'], $event['timestamp']);
 
         $this->assertLessThanOrEqual(1, count($this->billingEvents));
         $billing = null;
         if ($this->billingEvents !== []) {
             $billing = $this->findProperties($this->billingEvents[0]);
-            $this->assertSame(self::ORIGIN . $path, $billing['page_url']);
+            $this->assertSame($context->url, $billing['page_url']);
             unset($billing['page_url']);
         }
 
         return [$result, $event, $billing];
+    }
+
+    /**
+     * What origin/main does with a token on any path: verified and billed,
+     * except in disabled mode, which allows without looking at it.
+     *
+     * @param  array<string, mixed>  $event
+     * @param  array<string, mixed>|null  $billing
+     */
+    private function assertTokenHandledAsBefore(
+        EnforcementMode $mode,
+        string $kind,
+        HandlerResult $result,
+        array $event,
+        ?array $billing,
+    ): void {
+        $this->assertTrue($event['has_token']);
+        $this->assertSame($mode->value, $event['enforcement_mode']);
+
+        if ($mode === EnforcementMode::DISABLED) {
+            $this->assertInstanceOf(AllowResult::class, $result);
+            $this->assertSame('not_validated', $event['token_outcome']);
+            $this->assertSame('allow', $event['final_action']);
+            $this->assertSame(0, $this->jwksFetches);
+            $this->assertNull($billing);
+
+            return;
+        }
+
+        $this->assertSame(1, $this->jwksFetches, 'the token is verified');
+
+        if ($kind === 'valid') {
+            $this->assertInstanceOf(AllowResult::class, $result);
+            $this->assertSame([], $result->headers);
+            $this->assertSame('valid', $event['token_outcome']);
+            $this->assertSame('allow', $event['final_action']);
+            $this->assertSame('valid', $billing['verification_status']);
+
+            return;
+        }
+
+        $this->assertInstanceOf(BlockResult::class, $result);
+        $this->assertSame(401, $result->status);
+        $this->assertSame('expired', $event['token_outcome']);
+        $this->assertSame('block', $event['final_action']);
+        $this->assertSame('invalid', $billing['verification_status']);
+    }
+
+    private function tokenOfKind(string $kind): string
+    {
+        return match ($kind) {
+            'valid' => $this->token(['exp' => time() + 3600]),
+            'expired' => $this->token(['exp' => time() - 3600]),
+            'for another path' => $this->token(['exp' => time() + 3600, 'aud' => self::ORIGIN . '/article']),
+            'malformed' => 'not-a-jwt',
+            'empty' => '',
+        };
     }
 
     /**

@@ -10,11 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - `handleRequest()` now allows `GET` and `HEAD` requests for `/robots.txt`
-  and `/license.xml` that carry no license token, in every enforcement mode,
-  so a site no longer has to skip `handleRequest()` for those two files. The
-  result is a plain allow with no RSL headers, bot detection is not run, and
-  analytics records the request with `final_action: "allow"`. A request that
-  carries a token is handled as on any other path. Only the exact,
+  and `/license.xml`, with or without a license token, in every enforcement
+  mode, so a site no longer has to skip `handleRequest()` for those two files.
+  The result is a plain allow with no RSL headers and bot detection is not
+  run. A token sent with such a request is not verified and not billed.
+  Analytics records the request with `final_action: "allow"` (and
+  `token_outcome: "not_validated"` when a token was sent). Only the exact,
   case-sensitive path at the site root matches. Matches the TypeScript SDK.
   (STC-1190)
 

@@ -432,6 +432,18 @@ final class SupertabConnect
             }
         };
 
+        // robots.txt and license.xml are public, in every enforcement mode and
+        // whatever Authorization header is sent: a crawler fetches them to
+        // learn the site's terms, and a blocked robots.txt reads as "no rules"
+        // rather than "keep out". A license token sent with them is not
+        // verified or billed, and is recorded as not validated, as in disabled
+        // mode.
+        if ($this->isPublicFileRead($context)) {
+            $emit($hasToken ? TokenOutcome::NOT_VALIDATED : TokenOutcome::ABSENT, FinalAction::ALLOW);
+
+            return ResponseBuilder::buildAllowResult($url);
+        }
+
         // Token present → always validate, regardless of mode or bot detection
         if ($token !== null) {
             if ($this->enforcement === EnforcementMode::DISABLED) {
@@ -480,17 +492,6 @@ final class SupertabConnect
         }
 
         // No token from here on.
-        // robots.txt and license.xml are readable without a token, in every
-        // enforcement mode: a crawler fetches them to learn the site's terms
-        // before it holds a license, and a blocked robots.txt reads as "no
-        // rules" rather than "keep out". A token that is sent was already
-        // handled above, exactly as on any other path.
-        if ($this->isPublicFileRead($context)) {
-            $emit(TokenOutcome::ABSENT, FinalAction::ALLOW);
-
-            return ResponseBuilder::buildAllowResult($url);
-        }
-
         // Run bot detection
         $isBot = $this->botDetector?->isBot($context) ?? false;
 

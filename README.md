@@ -70,7 +70,7 @@ $response = curl_exec($ch);
 
 ## Enforcement Modes
 
-The `EnforcementMode` enum controls how `handleRequest()` responds to detected bots when a token is absent or invalid. Non-bot requests without a token are always allowed regardless of mode. Requests with an invalid token are always blocked (except in DISABLED mode).
+The `EnforcementMode` enum controls how `handleRequest()` responds to detected bots when a token is absent or invalid. Non-bot requests without a token are always allowed regardless of mode. Requests with an invalid token are always blocked (except in DISABLED mode, and for `GET`/`HEAD` reads of `/robots.txt` and `/license.xml`, which are always allowed).
 
 | Mode | Behavior |
 |------|----------|
@@ -159,7 +159,7 @@ Handles an incoming request end-to-end: extracts the license token from the `Aut
 
 **Returns:** `HandlerResult` — `AllowResult` (action: ALLOW), `BlockResult` (action: BLOCK, with `status`, `body`, and `headers`), or `RespondResult` (action: RESPOND, same shape as `BlockResult`) for the [self-report status endpoint](#self-report-status-endpoint). Emit `status`/`body`/`headers` for any non-ALLOW result.
 
-`GET` and `HEAD` requests for `/robots.txt` and `/license.xml` that carry no license token are always allowed, in every enforcement mode, so crawlers can read both files before they hold a license. You do not need to skip `handleRequest()` for them. The SDK adds no RSL headers to these responses, bot detection is not run, and when analytics is enabled the decision is recorded with `final_action: "allow"`. A request that does carry a token is handled exactly as on any other path. Only the exact path at the site root matches: case-sensitive, no trailing slash, nothing decoded or normalised (`/robots%2Etxt` and `/static/../robots.txt` do not match), query string ignored.
+`GET` and `HEAD` requests for `/robots.txt` and `/license.xml` are always allowed, with or without a license token, in every enforcement mode, so crawlers can read both files whatever they send. You do not need to skip `handleRequest()` for them. The SDK adds no RSL headers to these responses and does not run bot detection. A token sent with such a request is not verified and not billed. When analytics is enabled the decision is recorded with `final_action: "allow"`, and a request that carries a token with `token_outcome: "not_validated"`. Only the exact path at the site root matches: case-sensitive, no trailing slash, nothing decoded or normalised (`/robots%2Etxt` and `/static/../robots.txt` do not match), query string ignored.
 
 The path is read from `RequestContext::$url`, and the method from `RequestContext::$method`, which must be exactly `GET` or `HEAD` (a context without a method is not exempt). `RequestContext::fromGlobals()` and `fromServer()` also set `rawPath` from `REQUEST_URI`, and when `rawPath` is set it must match exactly as well, because the URL includes the client's `Host` header. If you build the context yourself and your `url` could differ from the path your application serves (a URL your framework normalised, or one assembled from request headers), pass that path as `rawPath`.
 
